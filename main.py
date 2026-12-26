@@ -22,8 +22,11 @@ from core.classes.ps4debug import (
 from core.classes.ps5debug import (
     _Client as PS5DebugClient,
     PS5DebugError,
+    SUPPORTED_TITLE_IDS as PS5_SUPPORTED_TITLE_IDS,
+    TARGET_VERSION as PS5_SUPPORTED_VERSION,
     inspect_saved_outfits as inspect_ps5_saved_outfits,
     replace_saved_outfit_values as replace_ps5_saved_outfit_values,
+    supports_build as supports_ps5_build,
 )
 
 
@@ -104,19 +107,21 @@ def detect_console():
                 foreground = client.foreground()
             finally:
                 client.close()
-            if (foreground.get("title_id") == "PPSA04263"
-                    and foreground.get("app_version") == "01.011.001"):
+            title_id = foreground.get("title_id", "unknown")
+            app_version = foreground.get("app_version", "unknown")
+            if supports_ps5_build(title_id, app_version):
                 detected.append("ps5")
                 details.append(
-                    f"PS5 GTA V found at {ps5_host} ({foreground['title_id']} {foreground['app_version']})"
+                    f"PS5 GTA V Enhanced found at {ps5_host} ({title_id} {app_version})"
                 )
-            elif foreground.get("title_id") == "PPSA04263":
+            elif title_id in PS5_SUPPORTED_TITLE_IDS:
                 details.append(
-                    f"PS5 GTA V was found at {ps5_host}, but build {foreground.get('app_version')} "
-                    "is not supported by this PS5 slot profile."
+                    f"PS5 GTA V Enhanced was found at {ps5_host} ({title_id}), but build "
+                    f"{app_version} is not supported by the outfit profile. "
+                    f"Supported build: {PS5_SUPPORTED_VERSION}."
                 )
             else:
-                details.append(f"PS5 {ps5_host}: foreground app is {foreground.get('title_id', 'unknown')}")
+                details.append(f"PS5 {ps5_host}: foreground app is {title_id}")
         except (PS5DebugError, OSError, TimeoutError) as exc:
             details.append(f"PS5 {ps5_host}: unavailable ({exc})")
         selected = detected[0] if detected else None

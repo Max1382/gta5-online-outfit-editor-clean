@@ -1,6 +1,8 @@
 @echo off
 setlocal
 cd /d "%~dp0"
+set "PYTHONNOUSERSITE=1"
+set "PYTHONUSERBASE=%CD%\.pyuser"
 
 set "PYTHON_EXE=.venv\Scripts\python.exe"
 if not exist "%PYTHON_EXE%" (

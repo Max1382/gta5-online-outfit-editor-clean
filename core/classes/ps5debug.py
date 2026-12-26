@@ -1,9 +1,10 @@
 """PS5 GTA outfit-slot reader/writer, anchored by a saved outfit name.
 
-The slot-array spacing is an observed PS5 candidate checked against two distinct live
-outfit slots on PPSA04263 01.011.001. Writes are guarded by exact title/build, marker,
-slot name, and old-value checks. They update process memory and verify read-back; they
-do not invoke GTA's persistent save/commit path.
+The slot-array spacing was observed against two distinct live outfit slots on
+PPSA04263 01.011.001. The same exact app version is accepted for the known regional
+GTA V Enhanced title IDs because they are editions of the same PS5 game build. Writes
+remain guarded by title/build, marker, slot name, and old-value checks. They update
+process memory and verify read-back; they do not invoke GTA's persistent save path.
 """
 from __future__ import annotations
 
@@ -22,8 +23,11 @@ CMD_PROC_SCAN_AOB = 0xBDAA0501
 CMD_FOREGROUND_APP = 0xBDDD0006
 CMD_SUCCESS = 0x80000000
 PORT = 744
-TARGET_TITLE = "PPSA04263"
 TARGET_VERSION = "01.011.001"
+SUPPORTED_TITLE_IDS = frozenset({
+    # GTA V Enhanced PS5 regional/digital title IDs. See the game's title-ID catalog.
+    "PPSA01721", "PPSA03420", "PPSA03421", "PPSA04263", "PPSA04264", "PPSA04265",
+})
 
 SLOT_COUNT = 20
 NAME_SIZE = 0x40
@@ -44,7 +48,13 @@ PROP_FIELDS = (
     (14, 2, "Earrings", 0x10), (15, 6, "Watch", 0x30),
     (16, 7, "Bracelet", 0x38),
 )
-_VERIFIED_TABLE_BASES: dict[tuple[str, int, str, int], int] = {}
+_VERIFIED_TABLE_BASES: dict[tuple[str, int, str, int, str, str], int] = {}
+
+
+def supports_build(title_id: object, app_version: object) -> bool:
+    """Return whether this exact PS5 title/build has the current slot profile."""
+    return (isinstance(title_id, str) and title_id in SUPPORTED_TITLE_IDS
+            and isinstance(app_version, str) and app_version == TARGET_VERSION)
 
 
 class PS5DebugError(Exception):
@@ -155,13 +165,15 @@ def inspect_saved_outfits(host: str, marker_name: str, marker_slot: int) -> dict
     client = _Client(host)
     try:
         foreground = client.foreground()
-        if foreground["title_id"] != TARGET_TITLE or foreground["app_version"] != TARGET_VERSION:
+        if not supports_build(foreground["title_id"], foreground["app_version"]):
             raise PS5DebugError(
-                f"This read-only PS5 profile expects {TARGET_TITLE} {TARGET_VERSION}; "
+                f"This PS5 outfit profile supports GTA V Enhanced title IDs "
+                f"{', '.join(sorted(SUPPORTED_TITLE_IDS))} at {TARGET_VERSION}; "
                 f"found {foreground['title_id']} {foreground['app_version']}."
             )
         pid = int(foreground["pid"])
-        cache_key = (client.host, pid, marker_name, marker_slot)
+        cache_key = (client.host, pid, marker_name, marker_slot,
+                     str(foreground["title_id"]), str(foreground["app_version"]))
         cached_base = _VERIFIED_TABLE_BASES.get(cache_key)
         exact_hits = []
         if cached_base is not None:
@@ -281,14 +293,17 @@ def inspect_saved_outfits(host: str, marker_name: str, marker_slot: int) -> dict
         _VERIFIED_TABLE_BASES[cache_key] = name_base
         return {"success": True, "host": client.host, "pid": pid,
                 "title_id": foreground["title_id"], "app_version": foreground["app_version"],
-                "profile": "PS5 PPSA04263 01.011.001 · marker-anchored layout candidate",
+                "profile": (f"PS5 {foreground['title_id']} {foreground['app_version']} · "
+                            "marker-anchored layout candidate"),
                 "slot_capacity": SLOT_COUNT, "slots": slots,
                 "occupied_count": sum(1 for item in slots if item["occupied"]),
                 "anchor_name": marker_name, "anchor_slot_index": marker_slot,
                 "candidate_name_base": hex(name_base), "read_only": True,
                 "write_supported": False,
-                "mapping_note": "Name stride and two live slot records matched the PS4-derived layout; "
-                                "PS5 save/commit path is not verified. No process memory was changed."}
+                "mapping_note": ("The initial live slot layout was checked on PPSA04263 "
+                                 "01.011.001; this regional build uses the same exact app version. "
+                                 "Memory values are range-checked and writes require matching old "
+                                 "slot data. GTA save/commit is not verified." )}
     finally:
         client.close()
 
@@ -347,8 +362,8 @@ def replace_saved_outfit_values(host: str, marker_name: str, marker_slot: int,
     backups: list[tuple[int, bytes]] = []
     try:
         foreground = client.foreground()
-        if (foreground["pid"] != pid or foreground["title_id"] != TARGET_TITLE
-                or foreground["app_version"] != TARGET_VERSION):
+        if (foreground["pid"] != pid
+                or not supports_build(foreground["title_id"], foreground["app_version"])):
             raise PS5DebugError("The GTA process changed since the slot read. Read slots again before applying.")
         name_addr = base + target_slot * NAME_SIZE
         raw_name = client.read(pid, name_addr, NAME_SIZE).split(b"\0", 1)[0]
