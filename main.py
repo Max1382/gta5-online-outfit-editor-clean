@@ -14,9 +14,16 @@ from waitress import serve
 
 from core.classes.ps4debug import (
     PS4DebugError,
+    inspect_console as inspect_ps4_console,
     inspect_saved_outfits,
     replace_native_outfit_values,
     save_native_outfit,
+)
+from core.classes.ps5debug import (
+    _Client as PS5DebugClient,
+    PS5DebugError,
+    inspect_saved_outfits as inspect_ps5_saved_outfits,
+    replace_saved_outfit_values as replace_ps5_saved_outfit_values,
 )
 
 
@@ -49,23 +56,76 @@ def _body() -> dict:
 def _host(body: dict) -> str:
     value = body.get("host", "")
     if not isinstance(value, str) or not value.strip():
-        raise ValueError("Enter the PS4 private IPv4 address.")
+        raise ValueError("Enter the console private IPv4 address.")
     try:
         address = ipaddress.ip_address(value.strip())
     except ValueError as exc:
-        raise ValueError("Enter a valid PS4 private IPv4 address.") from exc
+        raise ValueError("Enter a valid console private IPv4 address.") from exc
     if address.version != 4 or not address.is_private or address.is_loopback:
-        raise ValueError("Use the PS4's private IPv4 address on your local network.")
+        raise ValueError("Use the console's private IPv4 address on your local network.")
     return str(address)
 
 
 def _busy_response():
-    return jsonify({"error": "Another PS4 outfit request is running. Wait for it to finish and retry."}), 409
+    return jsonify({"error": "Another console outfit request is running. Wait for it to finish and retry."}), 409
 
 
 @app.get("/health")
 def health():
     return jsonify({"service": SERVICE_NAME, "version": 1})
+
+
+@app.post("/detect-console")
+def detect_console():
+    """Identify supported GTA builds at the two console IPs without writing memory."""
+    try:
+        body = _body()
+        ps4_host = _host({"host": body.get("ps4_host", "192.168.0.85")})
+        ps5_host = _host({"host": body.get("ps5_host", "192.168.0.24")})
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    if not PS4_LOCK.acquire(blocking=False):
+        return _busy_response()
+    detected = []
+    details = []
+    try:
+        try:
+            console = inspect_ps4_console(ps4_host)
+            gta = [row for row in console.get("game_processes", [])
+                   if row.get("title_id") == "CUSA00411"]
+            if gta:
+                detected.append("ps4")
+                details.append(f"PS4 GTA V found at {ps4_host} (CUSA00411)")
+        except (PS4DebugError, OSError, TimeoutError) as exc:
+            details.append(f"PS4 {ps4_host}: unavailable ({exc})")
+        try:
+            client = PS5DebugClient(ps5_host, connect_timeout=2)
+            try:
+                foreground = client.foreground()
+            finally:
+                client.close()
+            if (foreground.get("title_id") == "PPSA04263"
+                    and foreground.get("app_version") == "01.011.001"):
+                detected.append("ps5")
+                details.append(
+                    f"PS5 GTA V found at {ps5_host} ({foreground['title_id']} {foreground['app_version']})"
+                )
+            elif foreground.get("title_id") == "PPSA04263":
+                details.append(
+                    f"PS5 GTA V was found at {ps5_host}, but build {foreground.get('app_version')} "
+                    "is not supported by this PS5 slot profile."
+                )
+            else:
+                details.append(f"PS5 {ps5_host}: foreground app is {foreground.get('title_id', 'unknown')}")
+        except (PS5DebugError, OSError, TimeoutError) as exc:
+            details.append(f"PS5 {ps5_host}: unavailable ({exc})")
+        selected = detected[0] if detected else None
+        return jsonify({"success": bool(selected), "console": selected,
+                        "detected": detected, "details": details,
+                        "message": ("Detected " + ", ".join(detected).upper() + "." if detected
+                                    else "No supported GTA process was detected. Check both IPs and port 744.")})
+    finally:
+        PS4_LOCK.release()
 
 
 @app.get("/")
@@ -97,6 +157,68 @@ def read_outfit_slots():
         return jsonify({"error": str(exc)}), 409
     except (OSError, TimeoutError, ValueError) as exc:
         return jsonify({"error": f"Could not read GTA native saved outfits from ps4debug-NG port 744: {exc}"}), 502
+    finally:
+        PS4_LOCK.release()
+
+
+@app.post("/ps5/read-outfit-slots")
+def read_ps5_outfit_slots():
+    try:
+        body = _body()
+        host = _host(body)
+        # The PS5 layout is currently anchored by the user's confirmed probe
+        # outfit. Keep this internal so normal slot discovery needs no name entry.
+        marker_name = body.get("marker_name", "Max1382Probe")
+        marker_slot = body.get("marker_slot", 0)
+        if isinstance(marker_slot, str) and marker_slot.strip().isdigit():
+            marker_slot = int(marker_slot.strip())
+        if isinstance(marker_slot, bool) or not isinstance(marker_slot, int):
+            raise ValueError("The built-in PS5 slot anchor is invalid. Use the supported build profile.")
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    if not PS4_LOCK.acquire(blocking=False):
+        return _busy_response()
+    try:
+        return jsonify(inspect_ps5_saved_outfits(host, marker_name, marker_slot))
+    except PS5DebugError as exc:
+        return jsonify({"error": str(exc)}), 409
+    except (OSError, TimeoutError, ValueError) as exc:
+        return jsonify({"error": f"Could not read candidate GTA outfit slots from ps5debug-NG port 744: {exc}"}), 502
+    finally:
+        PS4_LOCK.release()
+
+
+@app.post("/ps5/save-outfit-slot")
+def save_ps5_outfit_slot():
+    try:
+        body = _body()
+        host = _host(body)
+        marker_name = body.get("marker_name", "Max1382Probe")
+        marker_slot = body.get("marker_slot", 0)
+        target_slot = body.get("target_slot")
+        if isinstance(marker_slot, str) and marker_slot.strip().isdigit():
+            marker_slot = int(marker_slot.strip())
+        if isinstance(target_slot, str) and target_slot.strip().isdigit():
+            target_slot = int(target_slot.strip())
+        if isinstance(marker_slot, bool) or not isinstance(marker_slot, int):
+            raise ValueError("The built-in PS5 slot anchor is invalid. Read slots again.")
+        if isinstance(target_slot, bool) or not isinstance(target_slot, int):
+            raise ValueError("Enter a zero-based PS5 target slot number.")
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    if not PS4_LOCK.acquire(blocking=False):
+        return _busy_response()
+    try:
+        result = replace_ps5_saved_outfit_values(
+            host, marker_name, marker_slot, target_slot,
+            body.get("expected_name"), body.get("expected_values"),
+            body.get("values"), body.get("name"),
+        )
+        return jsonify(result)
+    except PS5DebugError as exc:
+        return jsonify({"error": str(exc)}), 409
+    except (OSError, TimeoutError, ValueError) as exc:
+        return jsonify({"error": f"Could not update the PS5 GTA outfit in memory through ps5debug-NG port 744: {exc}"}), 502
     finally:
         PS4_LOCK.release()
 

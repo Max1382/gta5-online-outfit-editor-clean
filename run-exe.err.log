@@ -1,0 +1,13 @@
+Traceback (most recent call last):
+  File "main.py", line 305, in <module>
+    raise SystemExit(main())
+                     ~~~~^^
+  File "main.py", line 300, in main
+    serve(app, host=HOST, port=port, threads=8)
+    ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "waitress\__init__.py", line 13, in serve
+  File "waitress\server.py", line 78, in create_server
+  File "waitress\server.py", line 228, in __init__
+  File "waitress\trigger.py", line 171, in __init__
+PermissionError: [WinError 10013] An attempt was made to access a socket in a way forbidden by its access permissions
+[PYI-9204:ERROR] Failed to execute script 'main' due to unhandled exception!
